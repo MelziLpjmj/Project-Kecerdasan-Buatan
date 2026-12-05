@@ -2363,8 +2363,29 @@ st.markdown("""
     );
 }
 
+/* Sidebar dibuat lebih ringkas agar menu dan footer muat di layar */
+[data-testid="stSidebar"] [data-testid="stSidebarContent"] {
+    padding-top: 0.45rem;
+    padding-bottom: 0.35rem;
+}
+
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+    gap: 0.45rem;
+}
+
 [data-testid="stSidebar"] * {
     color: white !important;
+}
+
+[data-testid="stSidebar"] [data-testid="stRadio"] label {
+    padding-top: 0.12rem;
+    padding-bottom: 0.12rem;
+    margin-bottom: 0;
+}
+
+[data-testid="stSidebar"] [data-testid="stRadio"] p {
+    font-size: 0.88rem;
+    line-height: 1.15;
 }
 
 .main .block-container {
@@ -2411,34 +2432,24 @@ with st.sidebar:
     st.markdown("""
     <div style="
         text-align:center;
-        padding:20px 8px;
-        margin-bottom:15px;
+        padding:7px 5px 5px 5px;
+        margin:0 0 5px 0;
+        line-height:1.15;
     ">
-        <div style="font-size:42px;">🤖</div>
-        <div style="
-            font-size:19px;
-            font-weight:800;
-            line-height:1.4;
-        ">
+        <div style="font-size:25px; line-height:1.1; margin-bottom:3px;">🤖</div>
+        <div style="font-size:14.4px; font-weight:800; line-height:1.12;">
             PROJECT<br>KECERDASAN BUATAN
         </div>
-        <div style="
-            font-size:15px;
-            margin-top:10px;
-            font-weight:600;
-        ">
+        <div style="font-size:14.4px; font-weight:700; margin-top:2px; line-height:1.1;">
             PT. X
         </div>
-        <div style="
-            font-size:13px;
-            margin-top:5px;
-        ">
+        <div style="font-size:14.4px; margin-top:1px; line-height:1.1;">
             KELOMPOK 5
         </div>
     </div>
     """, unsafe_allow_html=True)
 
-    st.markdown("---")
+    st.markdown("<hr style='margin:4px 0 7px 0; opacity:0.45;'>", unsafe_allow_html=True)
 
     halaman = st.radio(
         "MENU UTAMA",
@@ -2455,9 +2466,12 @@ with st.sidebar:
         ]
     )
 
-    st.markdown("---")
-    st.caption("Sistem Informasi Persediaan PT. X")
-
+    st.markdown("<hr style='margin:6px 0 4px 0; opacity:0.45;'>", unsafe_allow_html=True)
+    st.markdown(
+        "<div style='text-align:center; font-size:14.4px; line-height:1.1; padding:1px 0;'>"
+        "Sistem Informasi Persediaan PT. X</div>",
+        unsafe_allow_html=True
+    )
 
 st.markdown(
     "<h2 style='margin-bottom:0;'>PROJECT KECERDASAN BUATAN</h2>",
@@ -5033,8 +5047,10 @@ st.markdown(
     <div style="
         text-align:center;
         color:#66809a;
-        font-size:12px;
-        padding:10px;
+        font-size:10px;
+        line-height:1.2;
+        padding:4px 6px;
+        margin:0;
     ">
         PROJECT KECERDASAN BUATAN - PT. X<br>
         KELOMPOK 5
