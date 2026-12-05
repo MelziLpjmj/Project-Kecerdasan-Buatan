@@ -1,0 +1,2 @@
+﻿ID Forecast,Tanggal Submit,Estimasi Barang Tiba,SKU,Nama Barang,Stok Saat Submit,Total Keluar Bersih 6 Bulan,Rata-rata Keluar per Bulan,Estimasi Keluar Saat Menunggu,Estimasi Stok Saat Tiba,Target Stok 3 Bulan,Rekomendasi Qty Order,Hasil Forward Chaining
+20261204124254,2026-12-04,2027-01-04,TEST,test,904,107,17.83,17.83,886.17,54,0,Stok mencukupi untuk 3 bulan setelah barang tiba
