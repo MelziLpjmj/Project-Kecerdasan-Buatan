@@ -63,6 +63,7 @@ FOLDER_DATA = "data"
 
 FILE_PRODUK = os.path.join(FOLDER_DATA, "data_produk.csv")
 FILE_MUTASI = os.path.join(FOLDER_DATA, "data_mutasi_stok.csv")
+FILE_MUTASI_CANCEL = os.path.join(FOLDER_DATA, "riwayat_mutasi_cancel.csv")
 FILE_RIWAYAT_IMPORT = os.path.join(FOLDER_DATA, "riwayat_import.csv")
 FILE_CUSTOMER = os.path.join(FOLDER_DATA, "data_customers.csv")
 FILE_VENDOR = os.path.join(FOLDER_DATA, "data_vendor.csv")
@@ -1035,6 +1036,31 @@ def simpan_mutasi(data):
     simpan_csv(FILE_MUTASI, KOLOM_MUTASI, data)
 
 
+def ambil_mutasi_cancel():
+    """Ambil arsip transaksi yang dicancel; arsip tetap tersimpan lintas sesi."""
+    data = baca_csv(FILE_MUTASI_CANCEL)
+    hasil = []
+    for item in data:
+        hasil.append({
+            "Tanggal": tanggal_string(item.get("Tanggal")),
+            "No Surat Jalan": normalisasi_teks(item.get("No Surat Jalan")),
+            "Jenis Mutasi": normalisasi_teks(item.get("Jenis Mutasi")),
+            "SKU": normalisasi_teks(item.get("SKU")).upper(),
+            "Qty": angka(item.get("Qty")),
+            "Nama Vendor": normalisasi_teks(item.get("Nama Vendor")),
+            "Nama Customer": normalisasi_teks(item.get("Nama Customer")),
+            "Keterangan": normalisasi_teks(item.get("Keterangan")),
+            "No SJ Referensi": normalisasi_teks(item.get("No SJ Referensi")),
+            "Alasan Retur": normalisasi_teks(item.get("Alasan Retur"))
+        })
+    return hasil
+
+def status_dokumen(no_sj, jenis):
+    if any(x["No Surat Jalan"] == no_sj and x["Jenis Mutasi"].lower() == jenis.lower() for x in ambil_mutasi_cancel()):
+        return "Cancel"
+    return "Complete"
+
+
 def hitung_stok_semua(data_mutasi=None):
     if data_mutasi is None:
         data_mutasi = ambil_mutasi()
@@ -1134,8 +1160,8 @@ def validasi_mutasi(sku, qty, jenis, data_simulasi):
 
         if qty > stok:
             return False, (
-                f"Stok SKU {sku} tidak mencukupi. "
-                f"Stok tersedia: {format_angka(stok)} PCS."
+                f"Item {(cari_produk(sku) or {}).get('Nama Barang', sku)} tidak bisa diproses karena melebihi stock saat ini. "
+                f"Stock tersedia: {format_angka(stok)} PCS."
             )
 
     return True, "Valid."
@@ -1245,6 +1271,53 @@ def simpan_transaksi(
         f"Transaksi {jenis.lower()} berhasil disimpan. "
         f"No SJ: {no_sj}. Jumlah SKU: {len(data_baru)}."
     )
+
+
+def simpan_perubahan_transaksi(no_sj, jenis, tanggal_transaksi, nama_pihak, daftar_barang):
+    mutasi = ambil_mutasi()
+    lama = [x for x in mutasi if x["No Surat Jalan"] == no_sj and x["Jenis Mutasi"].lower() == jenis.lower()]
+    if not lama:
+        return False, "Transaksi tidak ditemukan."
+    if jenis == "Masuk" and not vendor_terdaftar(nama_pihak):
+        return False, "Vendor tidak terdaftar."
+    if jenis == "Keluar" and not customer_terdaftar(nama_pihak):
+        return False, "Customer tidak terdaftar."
+    mutasi_lain = [x for x in mutasi if not (x["No Surat Jalan"] == no_sj and x["Jenis Mutasi"].lower() == jenis.lower())]
+    baru, sku_seen = [], set()
+    for item in daftar_barang:
+        sku, qty = normalisasi_teks(item.get("SKU")).upper(), angka(item.get("Qty"))
+        if not sku and qty == 0: continue
+        if not sku: return False, "Pilih SKU untuk setiap baris yang memiliki Qty."
+        if sku in sku_seen: return False, f"SKU {sku} dipilih lebih dari satu kali."
+        sku_seen.add(sku)
+        if not cari_produk(sku): return False, f"SKU {sku} tidak ditemukan."
+        if qty <= 0: return False, f"Qty SKU {sku} harus lebih dari 0."
+        if jenis == "Keluar":
+            stok = hitung_stok_sku(sku, mutasi_lain)
+            if qty > stok:
+                nama = (cari_produk(sku) or {}).get("Nama Barang", sku)
+                return False, f"Item {nama} tidak bisa diproses karena melebihi stock saat ini. Stock tersedia: {format_angka(stok)} PCS."
+        baru.append({"Tanggal": tanggal_string(tanggal_transaksi), "No Surat Jalan": no_sj,
+            "Jenis Mutasi": jenis, "SKU": sku, "Qty": qty,
+            "Nama Vendor": nama_pihak if jenis == "Masuk" else "",
+            "Nama Customer": nama_pihak if jenis == "Keluar" else "",
+            "Keterangan": "", "No SJ Referensi": "", "Alasan Retur": ""})
+    if not baru: return False, "Masukkan minimal satu SKU."
+    simpan_mutasi(mutasi_lain + baru)
+    return True, f"Perubahan transaksi {no_sj} berhasil disimpan."
+
+
+def batalkan_transaksi(no_sj, jenis):
+    mutasi = ambil_mutasi()
+    target = [x for x in mutasi if x["No Surat Jalan"] == no_sj and x["Jenis Mutasi"].lower() == jenis.lower()]
+    if not target:
+        return False, "Transaksi tidak ditemukan atau sudah dibatalkan."
+    arsip = ambil_mutasi_cancel()
+    arsip = [x for x in arsip if not (x["No Surat Jalan"] == no_sj and x["Jenis Mutasi"].lower() == jenis.lower())]
+    arsip.extend(target)
+    simpan_csv(FILE_MUTASI_CANCEL, KOLOM_MUTASI, arsip)
+    simpan_mutasi([x for x in mutasi if x not in target])
+    return True, f"Transaksi {no_sj} berhasil dicancel dan disimpan dalam riwayat."
 
 
 # =========================================================
@@ -2162,7 +2235,15 @@ def filter_tabel(data, kolom):
 def data_stock_ledger():
     """Susun ledger per SKU secara kronologis dengan saldo berjalan."""
     produk_map = {p["SKU"]: p for p in ambil_produk()}
-    mutasi = sorted(ambil_mutasi(), key=lambda x: (x["Tanggal"], x["No Surat Jalan"], x["SKU"]))
+    mutasi = list(ambil_mutasi())
+    for item in ambil_mutasi_cancel():
+        jenis_asli = item["Jenis Mutasi"].lower()
+        # Pembatalan barang keluar mengembalikan stok sehingga tampil sebagai Barang Masuk.
+        # Pembatalan barang masuk membalik penambahan stok sehingga tampil sebagai Barang Keluar.
+        jenis_balik = "Masuk" if jenis_asli == "keluar" else "Keluar"
+        mutasi.append({**item, "Jenis Mutasi": jenis_balik,
+                       "Keterangan": f"Cancel dari {item['No Surat Jalan']}"})
+    mutasi = sorted(mutasi, key=lambda x: (x["Tanggal"], x["No Surat Jalan"], x["SKU"], x["Keterangan"]))
     saldo = {sku: angka(p.get("Stok")) for sku, p in produk_map.items()}
     hasil = []
     for item in mutasi:
@@ -2397,7 +2478,7 @@ st.markdown(
 
 if halaman == "Dashboard":
 
-    st.subheader("Dashboard Persediaan")
+    st.subheader("Dashboard")
 
     produk = ambil_produk()
     mutasi = ambil_mutasi()
@@ -2425,12 +2506,94 @@ if halaman == "Dashboard":
     total_stok = sum(stok_sekarang.values())
 
     c1, c2, c3, c4 = st.columns(4)
-
     c1.metric("Total Produk", format_angka(total_produk))
     c2.metric("Total Stok", f"{format_angka(total_stok)} PCS")
     c3.metric("Barang Masuk Bulan Ini", f"{format_angka(total_masuk)} PCS")
     c4.metric("Barang Keluar Bulan Ini", f"{format_angka(total_keluar)} PCS")
 
+    # Ringkasan stok berdasarkan seluruh status persediaan
+    status_peringatan = [
+        "Persediaan Kritis",
+        "Perlu Pemesanan",
+        "Perlu Pemantauan",
+        "Persediaan Aman",
+        "Belum Ada Stok Keluar",
+    ]
+    data_peringatan_dashboard = [
+        x for x in hasil_analisis if x["Status"] in status_peringatan
+    ]
+
+    total_stok_per_status = {
+        status: sum(
+            angka(x.get("Stok", 0))
+            for x in data_peringatan_dashboard
+            if x.get("Status") == status
+        )
+        for status in status_peringatan
+    }
+
+    st.markdown("### Ringkasan Status Persediaan")
+    baris_status_1 = st.columns(4)
+    for kolom, status in zip(baris_status_1, status_peringatan[:4]):
+        with kolom:
+            st.metric(status, f"{format_angka(total_stok_per_status[status])} PCS")
+
+    baris_status_2 = st.columns([1, 1, 1, 1])
+    with baris_status_2[0]:
+        st.metric(
+            "Belum Ada Stok Keluar",
+            f"{format_angka(total_stok_per_status['Belum Ada Stok Keluar'])} PCS",
+        )
+
+    if st.button(
+        "Lihat Detail Status Persediaan",
+        key="buka_peringatan_dashboard",
+        use_container_width=True,
+    ):
+        st.session_state["tampilkan_detail_peringatan_dashboard"] = not st.session_state.get(
+            "tampilkan_detail_peringatan_dashboard", False
+        )
+
+    if st.session_state.get("tampilkan_detail_peringatan_dashboard", False):
+        st.markdown("#### Detail Status Persediaan")
+        if data_peringatan_dashboard:
+            detail_peringatan = []
+            for item in data_peringatan_dashboard:
+                rata = float(item.get("Rata-rata Keluar/Bulan", 0) or 0)
+                stok_item = angka(item.get("Stok", 0))
+                if item["Status"] == "Persediaan Kritis":
+                    alasan = (
+                        f"Stok {format_angka(stok_item)} PCS lebih rendah dari "
+                        f"rata-rata keluar bulanan {format_angka(rata)} PCS."
+                    )
+                elif item["Status"] == "Perlu Pemesanan":
+                    alasan = f"Stok sama dengan rata-rata keluar bulanan ({format_angka(rata)} PCS)."
+                elif item["Status"] == "Perlu Pemantauan":
+                    alasan = (
+                        f"Stok kurang dari 2 kali rata-rata keluar bulanan "
+                        f"({format_angka(rata)} PCS), sehingga perlu dipantau."
+                    )
+                elif item["Status"] == "Persediaan Aman":
+                    alasan = (
+                        f"Stok {format_angka(stok_item)} PCS minimal 2 kali "
+                        f"rata-rata keluar bulanan ({format_angka(rata)} PCS)."
+                    )
+                else:
+                    alasan = "Belum ada data barang keluar bersih selama periode analisis 6 bulan."
+
+                detail_peringatan.append({
+                    "SKU": item["SKU"],
+                    "Nama Barang": item["Nama Barang"],
+                    "Stok": format_angka(stok_item) + " PCS",
+                    "Status": item["Status"],
+                    "Alasan": alasan,
+                })
+            tampilkan_tabel(
+                detail_peringatan,
+                ["SKU", "Nama Barang", "Stok", "Status", "Alasan"],
+            )
+        else:
+            st.info("Belum ada data status persediaan untuk ditampilkan.")
     st.markdown("---")
 
     st.subheader("Grafik Stok Produk")
@@ -2520,31 +2683,6 @@ if halaman == "Dashboard":
 
     else:
         st.info("Belum ada data stok untuk ditampilkan.")
-
-    st.markdown("---")
-    st.subheader("Peringatan Persediaan")
-
-    peringatan = [
-        x for x in hasil_analisis
-        if x["Status"] in [
-            "Perlu Pemesanan",
-            "Persediaan Kritis"
-        ]
-    ]
-
-    if peringatan:
-        tampilkan_tabel(
-            peringatan,
-            [
-                "SKU",
-                "Nama Barang",
-                "Stok",
-                "Lama Produk Bertahan (Hari)",
-                "Status"
-            ]
-        )
-    else:
-        st.success("Tidak ada produk dengan status Perlu Pemesanan atau Persediaan Kritis.")
 
     st.markdown("---")
     st.subheader("Report Barang Masuk dan Keluar")
@@ -3021,8 +3159,14 @@ elif halaman == "Data Produk":
             if st.button("← Kembali ke Stock Ledger", key="kembali_detail_stock_ledger"):
                 st.session_state.pop("detail_transaksi_ledger", None)
                 st.rerun()
+            detail_ledger_semua = list(ambil_mutasi())
+            for item_cancel in ambil_mutasi_cancel():
+                jenis_asli = item_cancel["Jenis Mutasi"].lower()
+                jenis_balik = "Masuk" if jenis_asli == "keluar" else "Keluar"
+                detail_ledger_semua.append({**item_cancel, "Jenis Mutasi": jenis_balik,
+                    "Keterangan": f"Cancel dari {item_cancel['No Surat Jalan']}"})
             detail_ledger = [
-                x for x in ambil_mutasi()
+                x for x in detail_ledger_semua
                 if x["No Surat Jalan"] == no_dokumen_ledger
             ]
             st.subheader(f"Detail Surat Jalan {no_dokumen_ledger}")
@@ -3134,21 +3278,78 @@ elif halaman == "Data Produk":
     with tab_masuk:
         if st.session_state.get("detail_transaksi_masuk"):
             no_detail = st.session_state["detail_transaksi_masuk"]
+            edit_mode = st.session_state.get("edit_transaksi_masuk") == no_detail
+            snapshot_key = "transaksi_dicancel_masuk_" + no_detail
+            data_detail = [x for x in ambil_mutasi() if x["Jenis Mutasi"].lower() == "masuk" and x["No Surat Jalan"] == no_detail]
+            if not data_detail:
+                data_detail = [x for x in ambil_mutasi_cancel() if x["Jenis Mutasi"].lower() == "masuk" and x["No Surat Jalan"] == no_detail]
+            if not data_detail and st.session_state.get(snapshot_key):
+                data_detail = st.session_state[snapshot_key]
+                st.warning("Transaksi ini telah dicancel dan tidak lagi dihitung dalam stok.")
             if st.button("← Kembali ke Daftar Barang Masuk", key="kembali_detail_masuk"):
                 st.session_state.pop("detail_transaksi_masuk", None)
+                st.session_state.pop("edit_transaksi_masuk", None)
+                st.session_state.pop(snapshot_key, None)
                 st.rerun()
-            data_detail = [x for x in ambil_mutasi() if x["Jenis Mutasi"].lower() == "masuk" and x["No Surat Jalan"] == no_detail]
-            st.subheader(f"Detail Transaksi {no_detail}")
+            st.subheader(("Ubah Transaksi " if edit_mode else "Detail Transaksi ") + no_detail)
             if data_detail:
-                nama_vendor_detail = data_detail[0]["Nama Vendor"]
-                st.write(f"**Nama Vendor:** {nama_vendor_detail}")
-                st.write(f"**Tanggal:** {data_detail[0]['Tanggal']}")
-                tabel_detail = [{"No Surat Jalan": x["No Surat Jalan"], "Nama Vendor": x["Nama Vendor"], "SKU": x["SKU"], "Nama Barang": (cari_produk(x["SKU"]) or {}).get("Nama Barang", "Produk tidak ditemukan"), "Qty": x["Qty"]} for x in data_detail]
-                tampilkan_tabel(tabel_detail, ["No Surat Jalan", "Nama Vendor", "SKU", "Nama Barang", "Qty"])
-                st.metric("Total Qty", format_angka(sum(angka(x["Qty"]) for x in data_detail)) + " PCS")
-            else:
-                st.info("Detail transaksi tidak ditemukan.")
+                vendor_lama = data_detail[0]["Nama Vendor"]
+                dokumen_cancel = status_dokumen(no_detail, "Masuk") == "Cancel"
+                if dokumen_cancel: st.error("Status Dokumen: CANCEL")
+                else: st.success("Status Dokumen: COMPLETE")
+                tanggal_lama = tanggal_dari_teks(data_detail[0]["Tanggal"]) or date.today()
+                if edit_mode and not dokumen_cancel and not st.session_state.get(snapshot_key):
+                    vendor_opsi = sorted({x["Nama Vendor"] for x in ambil_vendors() if x.get("Nama Vendor")})
+                    produk_opsi = {f'{p["Nama Barang"]} | {p["SKU"]}': p["SKU"] for p in ambil_produk()}
+                    with st.form("form_ubah_transaksi_masuk"):
+                        vendor_edit = st.selectbox("Nama Vendor", vendor_opsi, index=vendor_opsi.index(vendor_lama) if vendor_lama in vendor_opsi else 0)
+                        tanggal_edit = st.date_input("Tanggal Masuk", value=tanggal_lama)
+                        daftar_edit = []
+                        for idx, row in enumerate(data_detail):
+                            labels = list(produk_opsi)
+                            label_lama = next((k for k,v in produk_opsi.items() if v == row["SKU"]), "")
+                            pilih = st.selectbox(f"Item {idx+1}", labels, index=labels.index(label_lama) if label_lama in labels else 0, key=f"edit_masuk_sku_{idx}")
+                            qty_edit = st.number_input(f"Qty {idx+1}", min_value=1, step=1, value=max(1, angka(row["Qty"])), key=f"edit_masuk_qty_{idx}")
+                            daftar_edit.append({"SKU": produk_opsi[pilih], "Qty": qty_edit})
+                        simpan_edit = st.form_submit_button("Simpan Perubahan", type="primary", use_container_width=True)
+                    if simpan_edit:
+                        ok, msg = simpan_perubahan_transaksi(no_detail, "Masuk", tanggal_edit, vendor_edit, daftar_edit)
+                        if ok:
+                            st.session_state.pop("edit_transaksi_masuk", None)
+                            st.session_state.pop("detail_transaksi_masuk", None)
+                            st.session_state["_pesan_edit_masuk"] = msg
+                            st.rerun()
+                        else: st.error(msg)
+                    if st.button("Cancel Perubahan", key="batal_edit_masuk", use_container_width=True):
+                        st.session_state.pop("edit_transaksi_masuk", None); st.rerun()
+                else:
+                    st.write(f"**Nama Vendor:** {vendor_lama}")
+                    st.write(f"**Tanggal:** {data_detail[0]['Tanggal']}")
+                    tabel_detail = [{"No Surat Jalan": x["No Surat Jalan"], "Nama Vendor": x["Nama Vendor"], "SKU": x["SKU"], "Nama Barang": (cari_produk(x["SKU"]) or {}).get("Nama Barang", "Produk tidak ditemukan"), "Qty": x["Qty"]} for x in data_detail]
+                    tampilkan_tabel(tabel_detail, ["No Surat Jalan", "Nama Vendor", "SKU", "Nama Barang", "Qty"])
+                    st.metric("Total Qty", format_angka(sum(angka(x["Qty"]) for x in data_detail)) + " PCS")
+                    if not dokumen_cancel and not st.session_state.get(snapshot_key):
+                        ca, cb = st.columns(2)
+                        if ca.button("Ubah Transaksi", key="ubah_detail_masuk", use_container_width=True):
+                            st.session_state["edit_transaksi_masuk"] = no_detail; st.rerun()
+                        if cb.button("Cancel Transaksi", key="cancel_detail_masuk", use_container_width=True):
+                            st.session_state["konfirmasi_cancel_transaksi_masuk"] = True
+                    if st.session_state.get("konfirmasi_cancel_transaksi_masuk"):
+                        ya, tidak = konfirmasi_aksi("popup_cancel_transaksi_masuk", f"Apakah Anda yakin akan mencancel transaksi {no_detail}?")
+                        if ya:
+                            st.session_state[snapshot_key] = data_detail
+                            batalkan_transaksi(no_detail, "Masuk")
+                            st.session_state["konfirmasi_cancel_transaksi_masuk"] = False
+                            st.rerun()
+                        if tidak:
+                            st.session_state["konfirmasi_cancel_transaksi_masuk"] = False; st.rerun()
+            else: st.info("Detail transaksi tidak ditemukan.")
         else:
+            pesan_edit = st.session_state.pop("_pesan_edit_masuk", None)
+            pesan_cancel = st.session_state.pop("_pesan_cancel_masuk", None)
+            if pesan_edit: st.success(pesan_edit)
+            if pesan_cancel: st.success(pesan_cancel)
+
             sub_input, sub_import = st.tabs(["Input Manual", "Import Excel"])
             with sub_input:
                 indeks_hapus_masuk = st.session_state.pop("_hapus_baris_masuk_index", None)
@@ -3295,7 +3496,7 @@ elif halaman == "Data Produk":
                         st.success(pesan) if sukses else st.error(pesan)
                         if sukses: st.rerun()
             st.markdown("#### Riwayat Barang Masuk")
-            mutasi_masuk = [x for x in ambil_mutasi() if x["Jenis Mutasi"].lower() == "masuk"]
+            mutasi_masuk = [x for x in (ambil_mutasi() + ambil_mutasi_cancel()) if x["Jenis Mutasi"].lower() == "masuk"]
             ringkas_masuk = {}
             for x in mutasi_masuk:
                 key = x["No Surat Jalan"]
@@ -3305,13 +3506,14 @@ elif halaman == "Data Produk":
                 if nama_produk not in ringkas_masuk[key]["Nama Barang"]:
                     ringkas_masuk[key]["Nama Barang"].append(nama_produk)
                 ringkas_masuk[key]["Total Qty"] += angka(x["Qty"])
-            kolom_riwayat_masuk = ["No Surat Jalan", "Nama Vendor", "Nama Barang", "Total Qty"]
+            kolom_riwayat_masuk = ["No Surat Jalan", "Nama Vendor", "Nama Barang", "Total Qty", "Status"]
             data_riwayat_masuk = [
                 {
                     "No Surat Jalan": no_sj,
                     "Nama Vendor": row["Nama Vendor"],
                     "Nama Barang": ", ".join(row["Nama Barang"]),
-                    "Total Qty": format_angka(row["Total Qty"])
+                    "Total Qty": format_angka(row["Total Qty"]),
+                    "Status": status_dokumen(no_sj, "Masuk")
                 }
                 for no_sj, row in reversed(list(ringkas_masuk.items()))
             ]
@@ -3367,18 +3569,20 @@ elif halaman == "Data Produk":
                 <th style="width:22%; text-align:left; padding:5px 6px; border:1px solid #dce8f5;">Nama Vendor</th>
                 <th style="width:47%; text-align:left; padding:5px 6px; border:1px solid #dce8f5;">Nama Barang</th>
                 <th style="width:12%; text-align:left; padding:5px 6px; border:1px solid #dce8f5;">Total Qty</th>
+                <th style="width:12%; text-align:left; padding:5px 6px; border:1px solid #dce8f5;">Status</th>
               </tr></thead>
             </table>
             """, unsafe_allow_html=True)
             with st.container(key="riwayat_masuk_excel"):
                 for row in data_riwayat_masuk:
-                    a, b, c, d = st.columns([1.25, 1.45, 3.5, 0.65], gap=None)
+                    a, b, c, d, e = st.columns([1.25, 1.45, 3.5, 0.65, 0.8], gap=None)
                     if a.button(row["No Surat Jalan"], key="buka_masuk_" + row["No Surat Jalan"]):
                         st.session_state["detail_transaksi_masuk"] = row["No Surat Jalan"]
                         st.rerun()
                     b.write(row["Nama Vendor"])
                     c.write(row["Nama Barang"])
                     d.write(row["Total Qty"])
+                    e.write("🟥 Cancel" if row["Status"] == "Cancel" else "🟩 Complete")
 
     # -----------------------------------------------------
     # BARANG KELUAR
@@ -3386,20 +3590,78 @@ elif halaman == "Data Produk":
     with tab_keluar:
         if st.session_state.get("detail_transaksi_keluar"):
             no_detail = st.session_state["detail_transaksi_keluar"]
+            edit_mode = st.session_state.get("edit_transaksi_keluar") == no_detail
+            snapshot_key = "transaksi_dicancel_keluar_" + no_detail
+            data_detail = [x for x in ambil_mutasi() if x["Jenis Mutasi"].lower() == "keluar" and x["No Surat Jalan"] == no_detail]
+            if not data_detail:
+                data_detail = [x for x in ambil_mutasi_cancel() if x["Jenis Mutasi"].lower() == "keluar" and x["No Surat Jalan"] == no_detail]
+            if not data_detail and st.session_state.get(snapshot_key):
+                data_detail = st.session_state[snapshot_key]
+                st.warning("Transaksi ini telah dicancel dan tidak lagi dihitung dalam stok.")
             if st.button("← Kembali ke Daftar Barang Keluar", key="kembali_detail_keluar"):
                 st.session_state.pop("detail_transaksi_keluar", None)
+                st.session_state.pop("edit_transaksi_keluar", None)
+                st.session_state.pop(snapshot_key, None)
                 st.rerun()
-            data_detail = [x for x in ambil_mutasi() if x["Jenis Mutasi"].lower() == "keluar" and x["No Surat Jalan"] == no_detail]
-            st.subheader(f"Detail Transaksi {no_detail}")
+            st.subheader(("Ubah Transaksi " if edit_mode else "Detail Transaksi ") + no_detail)
             if data_detail:
-                st.write(f"**Nama Customer:** {data_detail[0]['Nama Customer']}")
-                st.write(f"**Tanggal:** {data_detail[0]['Tanggal']}")
-                tabel_detail = [{"No Surat Jalan": x["No Surat Jalan"], "Nama Customer": x["Nama Customer"], "SKU": x["SKU"], "Nama Barang": (cari_produk(x["SKU"]) or {}).get("Nama Barang", "Produk tidak ditemukan"), "Qty": x["Qty"]} for x in data_detail]
-                tampilkan_tabel(tabel_detail, ["No Surat Jalan", "Nama Customer", "SKU", "Nama Barang", "Qty"])
-                st.metric("Total Qty", format_angka(sum(angka(x["Qty"]) for x in data_detail)) + " PCS")
-            else:
-                st.info("Detail transaksi tidak ditemukan.")
+                customer_lama = data_detail[0]["Nama Customer"]
+                dokumen_cancel = status_dokumen(no_detail, "Keluar") == "Cancel"
+                if dokumen_cancel: st.error("Status Dokumen: CANCEL")
+                else: st.success("Status Dokumen: COMPLETE")
+                tanggal_lama = tanggal_dari_teks(data_detail[0]["Tanggal"]) or date.today()
+                if edit_mode and not dokumen_cancel and not st.session_state.get(snapshot_key):
+                    customer_opsi = sorted({x["Nama Customer"] for x in ambil_customers() if x.get("Nama Customer")})
+                    produk_opsi = {f'{p["Nama Barang"]} | {p["SKU"]}': p["SKU"] for p in ambil_produk()}
+                    with st.form("form_ubah_transaksi_keluar"):
+                        customer_edit = st.selectbox("Nama Customer", customer_opsi, index=customer_opsi.index(customer_lama) if customer_lama in customer_opsi else 0)
+                        tanggal_edit = st.date_input("Tanggal Keluar", value=tanggal_lama)
+                        daftar_edit = []
+                        for idx, row in enumerate(data_detail):
+                            labels = list(produk_opsi)
+                            label_lama = next((k for k,v in produk_opsi.items() if v == row["SKU"]), "")
+                            pilih = st.selectbox(f"Item {idx+1}", labels, index=labels.index(label_lama) if label_lama in labels else 0, key=f"edit_keluar_sku_{idx}")
+                            qty_edit = st.number_input(f"Qty {idx+1}", min_value=1, step=1, value=max(1, angka(row["Qty"])), key=f"edit_keluar_qty_{idx}")
+                            daftar_edit.append({"SKU": produk_opsi[pilih], "Qty": qty_edit})
+                        simpan_edit = st.form_submit_button("Simpan Perubahan", type="primary", use_container_width=True)
+                    if simpan_edit:
+                        ok, msg = simpan_perubahan_transaksi(no_detail, "Keluar", tanggal_edit, customer_edit, daftar_edit)
+                        if ok:
+                            st.session_state.pop("edit_transaksi_keluar", None)
+                            st.session_state.pop("detail_transaksi_keluar", None)
+                            st.session_state["_pesan_edit_keluar"] = msg
+                            st.rerun()
+                        else: st.error(msg)
+                    if st.button("Cancel Perubahan", key="batal_edit_keluar", use_container_width=True):
+                        st.session_state.pop("edit_transaksi_keluar", None); st.rerun()
+                else:
+                    st.write(f"**Nama Customer:** {customer_lama}")
+                    st.write(f"**Tanggal:** {data_detail[0]['Tanggal']}")
+                    tabel_detail = [{"No Surat Jalan": x["No Surat Jalan"], "Nama Customer": x["Nama Customer"], "SKU": x["SKU"], "Nama Barang": (cari_produk(x["SKU"]) or {}).get("Nama Barang", "Produk tidak ditemukan"), "Qty": x["Qty"]} for x in data_detail]
+                    tampilkan_tabel(tabel_detail, ["No Surat Jalan", "Nama Customer", "SKU", "Nama Barang", "Qty"])
+                    st.metric("Total Qty", format_angka(sum(angka(x["Qty"]) for x in data_detail)) + " PCS")
+                    if not dokumen_cancel and not st.session_state.get(snapshot_key):
+                        ca, cb = st.columns(2)
+                        if ca.button("Ubah Transaksi", key="ubah_detail_keluar", use_container_width=True):
+                            st.session_state["edit_transaksi_keluar"] = no_detail; st.rerun()
+                        if cb.button("Cancel Transaksi", key="cancel_detail_keluar", use_container_width=True):
+                            st.session_state["konfirmasi_cancel_transaksi_keluar"] = True
+                    if st.session_state.get("konfirmasi_cancel_transaksi_keluar"):
+                        ya, tidak = konfirmasi_aksi("popup_cancel_transaksi_keluar", f"Apakah Anda yakin akan mencancel transaksi {no_detail}?")
+                        if ya:
+                            st.session_state[snapshot_key] = data_detail
+                            batalkan_transaksi(no_detail, "Keluar")
+                            st.session_state["konfirmasi_cancel_transaksi_keluar"] = False
+                            st.rerun()
+                        if tidak:
+                            st.session_state["konfirmasi_cancel_transaksi_keluar"] = False; st.rerun()
+            else: st.info("Detail transaksi tidak ditemukan.")
         else:
+            pesan_edit = st.session_state.pop("_pesan_edit_keluar", None)
+            pesan_cancel = st.session_state.pop("_pesan_cancel_keluar", None)
+            if pesan_edit: st.success(pesan_edit)
+            if pesan_cancel: st.success(pesan_cancel)
+
             sub_input, sub_import = st.tabs(["Input Manual", "Import Excel"])
             with sub_input:
                 indeks_hapus_keluar = st.session_state.pop("_hapus_baris_keluar_index", None)
@@ -3519,7 +3781,15 @@ elif halaman == "Data Produk":
                         st.session_state["reset_form_keluar_berhasil"] = True
                         st.rerun()
                     else:
-                        st.error(f"Barang keluar gagal disimpan: {pesan}")
+                        if "melebihi stock saat ini" in pesan.lower():
+                            @st.dialog("Peringatan Stock")
+                            def popup_stock_keluar():
+                                st.warning(pesan)
+                                if st.button("Close", key="close_popup_stock_keluar", use_container_width=True):
+                                    st.rerun()
+                            popup_stock_keluar()
+                        else:
+                            st.error(f"Barang keluar gagal disimpan: {pesan}")
                 if st.button("Cancel", key="cancel_barang_keluar_manual", use_container_width=True):
                     st.session_state["konfirmasi_cancel_keluar"] = True
                 if st.session_state.get("konfirmasi_cancel_keluar", False):
@@ -3546,7 +3816,7 @@ elif halaman == "Data Produk":
                         st.success(pesan) if sukses else st.error(pesan)
                         if sukses: st.rerun()
             st.markdown("#### Riwayat Barang Keluar")
-            mutasi_keluar = [x for x in ambil_mutasi() if x["Jenis Mutasi"].lower() == "keluar"]
+            mutasi_keluar = [x for x in (ambil_mutasi() + ambil_mutasi_cancel()) if x["Jenis Mutasi"].lower() == "keluar"]
             ringkas_keluar = {}
             for x in mutasi_keluar:
                 key = x["No Surat Jalan"]
@@ -3556,13 +3826,14 @@ elif halaman == "Data Produk":
                 if nama_produk not in ringkas_keluar[key]["Nama Barang"]:
                     ringkas_keluar[key]["Nama Barang"].append(nama_produk)
                 ringkas_keluar[key]["Total Qty"] += angka(x["Qty"])
-            kolom_riwayat_keluar = ["No Surat Jalan", "Nama Customer", "Nama Barang", "Total Qty"]
+            kolom_riwayat_keluar = ["No Surat Jalan", "Nama Customer", "Nama Barang", "Total Qty", "Status"]
             data_riwayat_keluar = [
                 {
                     "No Surat Jalan": no_sj,
                     "Nama Customer": row["Nama Customer"],
                     "Nama Barang": ", ".join(row["Nama Barang"]),
-                    "Total Qty": format_angka(row["Total Qty"])
+                    "Total Qty": format_angka(row["Total Qty"]),
+                    "Status": status_dokumen(no_sj, "Keluar")
                 }
                 for no_sj, row in reversed(list(ringkas_keluar.items()))
             ]
@@ -3618,18 +3889,20 @@ elif halaman == "Data Produk":
                 <th style="width:22%; text-align:left; padding:5px 6px; border:1px solid #dce8f5;">Nama Customer</th>
                 <th style="width:47%; text-align:left; padding:5px 6px; border:1px solid #dce8f5;">Nama Barang</th>
                 <th style="width:12%; text-align:left; padding:5px 6px; border:1px solid #dce8f5;">Total Qty</th>
+                <th style="width:12%; text-align:left; padding:5px 6px; border:1px solid #dce8f5;">Status</th>
               </tr></thead>
             </table>
             """, unsafe_allow_html=True)
             with st.container(key="riwayat_keluar_excel"):
                 for row in data_riwayat_keluar:
-                    a, b, c, d = st.columns([1.25, 1.45, 3.5, 0.65], gap=None)
+                    a, b, c, d, e = st.columns([1.25, 1.45, 3.5, 0.65, 0.8], gap=None)
                     if a.button(row["No Surat Jalan"], key="buka_keluar_" + row["No Surat Jalan"]):
                         st.session_state["detail_transaksi_keluar"] = row["No Surat Jalan"]
                         st.rerun()
                     b.write(row["Nama Customer"])
                     c.write(row["Nama Barang"])
                     d.write(row["Total Qty"])
+                    e.write("🟥 Cancel" if row["Status"] == "Cancel" else "🟩 Complete")
 
 
 # =========================================================
@@ -4520,41 +4793,27 @@ elif halaman == "Kategori Produk":
             st.markdown("#### Edit Data Kategori")
             with st.form("form_edit_kategori_detail"):
                 nama_baru = st.text_input("Nama Kategori", value=kategori_tersedia)
-                simpan = st.form_submit_button("Simpan Perubahan", use_container_width=True)
+                col_simpan, col_batal = st.columns(2)
+                simpan = col_simpan.form_submit_button("Simpan Perubahan", use_container_width=True)
+                batal = col_batal.form_submit_button("Cancel", use_container_width=True)
             if simpan:
-                st.session_state["confirm_edit_kategori"] = {
-                    "lama": kategori_tersedia, "baru": nama_baru
-                }
-            if st.session_state.get("confirm_edit_kategori", {}).get("lama") == kategori_tersedia:
-                d = st.session_state["confirm_edit_kategori"]
-                ya, tidak = konfirmasi_aksi(
-                    "confirm_edit_kategori",
-                    f'Apakah Anda yakin akan mengubah kategori **{kategori_tersedia}**?'
-                )
-                if ya:
-                    nama_final = d["baru"].strip()
-                    if not nama_final:
-                        st.error("Nama kategori wajib diisi.")
-                    elif any(x.lower() == nama_final.lower() and x != kategori_tersedia
-                             for x in ambil_kategori()):
-                        st.error("Nama kategori sudah digunakan.")
-                    else:
-                        daftar = [nama_final if x == kategori_tersedia else x
-                                  for x in ambil_kategori()]
-                        simpan_csv(FILE_KATEGORI, KOLOM_KATEGORI,
-                                   [{"Kategori": x} for x in daftar])
-                        produk = ambil_produk()
-                        for produk_item in produk:
-                            if produk_item["Kategori"] == kategori_tersedia:
-                                produk_item["Kategori"] = nama_final
-                        simpan_produk(produk)
-                        st.session_state.pop("confirm_edit_kategori", None)
-                        st.session_state["kategori_detail_terpilih"] = nama_final
-                        st.success("Kategori berhasil diperbarui.")
-                        st.rerun()
-                if tidak:
-                    st.session_state.pop("confirm_edit_kategori", None)
-                    st.info("Perubahan dibatalkan.")
+                nama_final = nama_baru.strip()
+                if not nama_final: st.error("Nama kategori wajib diisi.")
+                elif any(x.lower() == nama_final.lower() and x != kategori_tersedia for x in ambil_kategori()):
+                    st.error("Nama kategori sudah digunakan.")
+                else:
+                    daftar = [nama_final if x == kategori_tersedia else x for x in ambil_kategori()]
+                    simpan_csv(FILE_KATEGORI, KOLOM_KATEGORI, [{"Kategori": x} for x in daftar])
+                    produk = ambil_produk()
+                    for produk_item in produk:
+                        if produk_item["Kategori"] == kategori_tersedia: produk_item["Kategori"] = nama_final
+                    simpan_produk(produk)
+                    st.session_state.pop("kategori_detail_terpilih", None)
+                    st.session_state["_notifikasi_kategori_update"] = "Kategori berhasil diperbarui."
+                    st.rerun()
+            if batal:
+                st.session_state.pop("kategori_detail_terpilih", None)
+                st.rerun()
 
             if st.button("Hapus Kategori", key="minta_hapus_kategori_detail"):
                 st.session_state["confirm_hapus_kategori"] = kategori_tersedia
@@ -4583,6 +4842,8 @@ elif halaman == "Kategori Produk":
 
     else:
         st.subheader("Kategori Produk")
+        pesan_kategori = st.session_state.pop("_notifikasi_kategori_update", None)
+        if pesan_kategori: st.success(pesan_kategori)
 
         # Tombol tambah berada di atas tabel daftar kategori.
         if st.button("＋ Tambah Kategori", key="buka_tambah_kategori"):
